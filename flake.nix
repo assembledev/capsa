@@ -9,6 +9,10 @@
         pkgs = nixpkgs.legacyPackages.x86_64-linux;
       in
       {
+        formatting = pkgs.runCommand "capsa-formatting" { nativeBuildInputs = [ pkgs.nixfmt ]; } ''
+          find ${./.} -name "*.nix" -type f -exec nixfmt --check {} +
+          touch "$out"
+        '';
         capture =
           pkgs.runCommand "capsa-capture-test"
             {
