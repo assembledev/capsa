@@ -8,7 +8,8 @@
 let
   inherit (lib) mkOption types;
   cfg = config.services.capsa;
-  packageLabel = app:
+  packageLabel =
+    app:
     if app.package == null || (app.package.version or "") == "" then
       ""
     else
@@ -17,6 +18,7 @@ let
   absolute = types.strMatching "(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+";
   applications = builtins.attrValues cfg.applications;
   jobs = lib.concatMap (app: map (job: { inherit app job; }) app.jobs) applications;
+  checks = builtins.filter (x: x.app.verify.enable) jobs;
   names = map (x: x.job) jobs;
   stage = job: "${cfg.stagingDirectory}/${job}";
   overlaps = a: b: lib.hasPrefix "${a}/" "${b}/" || lib.hasPrefix "${b}/" "${a}/";
@@ -24,6 +26,7 @@ let
     lib.concatLines (
       [ "d ${cfg.stagingDirectory} 0700 root root -" ]
       ++ map ({ app, job }: "d ${stage job} 0750 ${app.user} capsa -") jobs
+      ++ map ({ job, ... }: "d ${cfg.stagingDirectory}/.verify-${job} 0700 capsa capsa -") checks
     )
   );
   sandbox = {
@@ -143,6 +146,19 @@ in
                 default = [ ];
                 description = "Rsync exclude patterns.";
               };
+              verify = {
+                enable = lib.mkEnableOption "restore checks for each Restic job";
+                calendar = mkOption {
+                  type = types.nullOr types.str;
+                  default = "weekly";
+                  description = "Systemd calendar schedule, or null for manual checks only.";
+                };
+                files = mkOption {
+                  type = types.listOf label;
+                  default = [ ];
+                  description = "Additional nonempty top-level files required in the restored snapshot.";
+                };
+              };
               timeout = mkOption {
                 type = types.str;
                 default = "30min";
@@ -229,6 +245,19 @@ in
         }
       ) jobs
     );
+    systemd.timers = lib.listToAttrs (
+      map (
+        { app, job }:
+        lib.nameValuePair "capsa-verify-${job}" {
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = app.verify.calendar;
+            Persistent = true;
+            RandomizedDelaySec = "1h";
+          };
+        }
+      ) (builtins.filter (x: x.app.verify.calendar != null) checks)
+    );
     systemd.services = lib.mkMerge (
       [
         {
@@ -243,6 +272,20 @@ in
         }
       ]
       ++ map servicesFor jobs
+      ++ map ({ app, job }: {
+        "capsa-verify-${job}" = import ./verify.nix {
+          inherit
+            config
+            lib
+            pkgs
+            cfg
+            sandbox
+            packageLabel
+            app
+            job
+            ;
+        };
+      }) checks
     );
   };
 }

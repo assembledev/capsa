@@ -24,6 +24,11 @@
     services.capsa.applications.demo = {
       source = "/srv/demo";
       sqlite = [ "live.db" ];
+      verify = {
+        enable = true;
+        files = [ "file" ];
+        calendar = "Sun *-*-* 06:00:00";
+      };
       secrets.token = "/run/token";
     };
     services.restic.backups.demo = {
@@ -59,9 +64,21 @@
     machine.succeed("grep data /restore/backup/demo/file; grep private /restore/backup/demo/token")
     assert machine.succeed("cat /restore/backup/demo/PACKAGE").strip() == "${pkgs.sqlite.pname} ${pkgs.sqlite.version}"
     assert machine.succeed("sqlite3 /restore/backup/demo/live.db 'select id from items'").strip() == "42"
+    machine.succeed("systemctl start capsa-verify-demo")
+    machine.succeed("test -d /var/lib/capsa/.verify-demo && test $(ls -A /var/lib/capsa/.verify-demo | wc -l) -eq 0")
     machine.succeed("echo broken >/srv/demo/live.db")
     machine.fail("systemctl start restic-backups-demo")
     import json
     assert len(json.loads(machine.succeed(restic + "snapshots --json"))) == 1
+    machine.succeed("mkdir -p /backup; cp -aT /restore/backup/demo /backup/demo; test -s /backup/demo/token && echo broken >/backup/demo/live.db")
+    def check_rejected(message: str) -> None:
+        machine.succeed("sleep 1; " + restic + "backup /backup/demo && chown -R capsa /srv/repo")
+        machine.fail("systemctl start capsa-verify-demo")
+        machine.succeed(f"journalctl -u capsa-verify-demo | grep -F '{message}'")
+        machine.succeed("test -d /var/lib/capsa/.verify-demo && test $(ls -A /var/lib/capsa/.verify-demo | wc -l) -eq 0")
+
+    check_rejected("SQLite integrity check failed: live.db")
+    machine.succeed("cp /restore/backup/demo/live.db /backup/demo/; rm /backup/demo/token")
+    check_rejected("Expected a nonempty regular file: token")
   '';
 }

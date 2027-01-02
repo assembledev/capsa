@@ -74,6 +74,34 @@ storage (default: `/var/lib/capsa`, mode `0700`).
 Each SQLite copy is consistent. Files and other databases can change between
 copies.
 
+## Automatic restore checks
+
+Enable a weekly check for each Restic job:
+
+```nix
+services.capsa.applications.notes.verify = {
+  enable = true;
+  files = [ "signing.key" ];
+};
+```
+
+Capsa restores the latest snapshot for this host and application path into
+a private directory under `stagingDirectory`. Restic verifies file contents,
+then Capsa runs SQLite `integrity_check` and checks that declared credentials,
+the package manifest (when configured) and any extra `files` are nonempty
+regular files. Use top-level filenames for `files`.
+
+Each check temporarily uses enough disk space for a full copy of the
+application data. Capsa removes the copy when the check finishes.
+
+Set `verify.calendar` to a systemd calendar expression or `null` for manual
+checks only. Scheduled checks have up to one hour of jitter.
+
+```sh
+sudo systemctl start capsa-verify-notes
+journalctl -u capsa-verify-notes
+```
+
 ## Restore
 
 With Restic configured for the repository, restore a snapshot to an empty
@@ -87,7 +115,3 @@ sqlite3 -readonly /private/restore/backup/notes/notes.db 'PRAGMA integrity_check
 
 Check the database and attachments. Stop the service before replacing its
 data, then restore ownership, permissions and any managed credentials.
-
-## Tests
-
-Run `nix flake check` on x86_64-linux for the Restic round trip and NixOS VM test.
