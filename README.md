@@ -1,120 +1,123 @@
 # Capsa
 
-Back up SQLite databases and application files on NixOS without stopping
-the service. Capsa takes an online copy of each database, checks it with
-`PRAGMA quick_check`, then copies the remaining files. If the export fails,
-Restic skips the backup.
+Capsa is a NixOS module for backing up SQLite applications with Restic
+without stopping the service. It supports scheduled restore verification,
+including database integrity checks.
 
 ## Quick start
 
 Add Capsa to your flake inputs:
 
 ```nix
-inputs.capsa.url = "github:assembledev/capsa";
+inputs.capsa.url = "github:assembledev/capsa/v0.1.0";
 ```
 
-Include `capsa.nixosModules.default` in your NixOS modules. This example
-backs up a service running as `notes` to an initialized Restic repository:
+Add `capsa.nixosModules.default` to your NixOS modules.
+
+This example assumes you already run [Vaultwarden](https://github.com/dani-garcia/vaultwarden/wiki/Backing-up-your-vault)
+with SQLite. It backs up the database, attachments, Sends and signing key
+daily and checks a restore every week. Set `source` to the directory that
+contains `db.sqlite3`.
 
 ```nix
 {
-  services.capsa.applications.notes = {
-    source = "/var/lib/notes";
-    sqlite = [ "notes.db" ];
-    exclude = [ "*.log" "cache/" ];
+  services.capsa.applications.vaultwarden = {
+    source = "/var/lib/vaultwarden";
+    sqlite = [ "db.sqlite3" ];
+    exclude = [ "icon_cache/" "tmp/" ];
+    verify = {
+      enable = true;
+      files = [ "rsa_key.pem" ];
+    };
   };
 
-  services.restic.backups.notes = {
-    repository = "rest:https://backup.example.org/notes";
+  services.restic.backups.vaultwarden = {
+    repository = "rest:https://backup.example.org/vaultwarden";
     passwordFile = "/run/secrets/restic-password";
     timerConfig = { OnCalendar = "daily"; Persistent = true; };
   };
 }
 ```
 
-Store the Restic repository password in `/run/secrets/restic-password` as
-a root-owned file (mode `0600`). Capsa passes it to Restic through systemd
-credentials. After applying the configuration, wait for the daily schedule
-or run a backup manually:
+Replace the example URL with an initialized Restic repository. Store its
+password in a root-owned file at `/run/secrets/restic-password` (mode `0600`).
+Capsa passes the password to Restic through systemd credentials.
+
+After applying the configuration, run the first backup and check it:
 
 ```sh
-sudo systemctl start restic-backups-notes
-journalctl -u capsa-export-notes -u restic-backups-notes
+sudo systemctl start restic-backups-vaultwarden
+sudo systemctl start capsa-verify-vaultwarden
+journalctl -u capsa-export-vaultwarden -u restic-backups-vaultwarden -u capsa-verify-vaultwarden
 ```
 
 ## Configuration
 
-Each entry under `services.capsa.applications` accepts these options:
+Set these options under `services.capsa.applications.<name>`:
 
 | Option | Description |
 | --- | --- |
-| `source` | Application data directory (required). |
-| `user` | Unix account for the export. Defaults to the application name. |
-| `jobs` | Restic jobs that back up this application. Use multiple jobs for different destinations or schedules. Defaults to `[ "<application>" ]`. |
-| `sqlite` | Top-level database filenames. List each live database explicitly. |
+| `source` | Directory to back up. Required. |
+| `user` | Static Unix account that reads the source. Defaults to the application name. |
+| `jobs` | Restic job names. Defaults to `[ "<name>" ]`. Use multiple jobs for different destinations or schedules. |
+| `sqlite` | SQLite filenames directly under `source`. List each live database explicitly. |
 | `exclude` | rsync patterns for files to skip. |
-| `secrets` | Runtime credentials to include, e.g. `secrets."signing.key" = "/run/secrets/notes-key";`. |
-| `timeout` | Export time limit. Defaults to `"30min"`. |
-| `package` | Records the name and version of `services.<application>.package` in `PACKAGE` when available. Override with another Nix package, or set `null` to disable recording. |
+| `secrets` | Credentials to include in the backup, e.g. `secrets."signing.key" = "/run/secrets/signing-key";`. |
+| `timeout` | Time limit for the local export. Defaults to `"30min"`. |
+| `package` | Package whose name and version go into `PACKAGE`. Defaults to `services.<name>.package` when available. Set to `null` to omit it. |
+| `verify.enable` | Enable restore checks for each job. Off by default. |
+| `verify.calendar` | systemd calendar expression. Defaults to `"weekly"`. Set to `null` for manual checks only. |
+| `verify.files` | Additional top-level files that must be present and nonempty after a restore. |
 
-Configure schedules, repositories and retention under `services.restic.backups`.
-For a local repository, grant `capsa` write access and add the repository
-directory to `systemd.services.restic-backups-<job>.serviceConfig.ReadWritePaths`.
+Configure repositories, schedules and retention under `services.restic.backups`.
+For a local repository, grant the `capsa` user write access and add the directory
+to `systemd.services.restic-backups-<job>.serviceConfig.ReadWritePaths`.
 
-## Storage and consistency
+## How backups work
 
 The exporter runs as the application user with read-only access to the source
-and no network access. Restic runs as `capsa` and reads the export at
-`/backup/<application>` instead of the live data.
+and no network access. It takes an online copy of each SQLite database and
+runs `PRAGMA quick_check` before copying the remaining files with rsync.
+It compares files by checksum so changes are picked up even when the size
+and modification time stay the same.
 
-Each job keeps one plaintext export, including credentials, between runs.
-Set `services.capsa.stagingDirectory` to a dedicated directory on private
-storage (default: `/var/lib/capsa`, mode `0700`).
+Each database copy is consistent on its own. Attachments and other databases
+can change between copies. A missing or empty database fails the export.
+Restic only runs after a successful export.
 
-Capsa rejects missing or zero-byte SQLite files and compares other files
-by checksum before reusing a staged copy. Each database is consistent, but
-files and other databases can change between copies.
+Restic runs as `capsa` and reads the export at `/backup/<name>`. Each job keeps
+one plaintext copy, including any credentials listed in `secrets`. Use a
+dedicated directory on private storage for `services.capsa.stagingDirectory`
+(default: `/var/lib/capsa`, mode `0700`).
 
-## Automatic restore checks
+## Restore checks
 
-Enable a weekly check for each Restic job:
+Capsa restores the latest snapshot matching the host, application path and
+`capsa:<job>` tag. Run each job once before its first check. Scheduled checks
+start up to an hour after the configured time.
 
-```nix
-services.capsa.applications.notes.verify = {
-  enable = true;
-};
-```
+Restic verifies the restored files. Capsa runs SQLite `integrity_check` and
+checks that the configured credentials, package manifest and any files in
+`verify.files` are nonempty regular files.
 
-Capsa tags each backup with `capsa:<job>`. Checks restore the latest snapshot
-matching the host, application path and job tag into a private directory
-under `stagingDirectory`. Run each job once before its first check.
+Each check needs enough free space in `stagingDirectory` for a full restore.
+Capsa removes the temporary copy when the check finishes.
 
-Restic verifies file contents. Capsa runs SQLite `integrity_check` and checks
-that declared credentials, the package manifest (when configured) and any
-extra files listed in `verify.files` are nonempty regular files. Use top-level
-filenames for `verify.files`.
+## Restore an application
 
-Each check temporarily uses enough disk space for a full copy of the
-application data. Capsa removes the copy when the check finishes.
-
-Set `verify.calendar` to a systemd calendar expression or `null` for manual
-checks only. Scheduled checks have up to one hour of jitter.
+With Restic configured for the repository, choose a snapshot and restore it
+to an empty private directory:
 
 ```sh
-sudo systemctl start capsa-verify-notes
-journalctl -u capsa-verify-notes
-```
-
-## Restore
-
-With Restic configured for the repository, restore a snapshot to an empty
-private directory:
-
-```sh
-restic snapshots
+restic snapshots --tag capsa:vaultwarden
 restic restore SNAPSHOT_ID --target /private/restore --verify
-sqlite3 -readonly /private/restore/backup/notes/notes.db 'PRAGMA integrity_check;'
+sqlite3 -readonly /private/restore/backup/vaultwarden/db.sqlite3 'PRAGMA integrity_check;'
 ```
 
-Check the database and attachments. Stop the service before replacing its
-data, then restore ownership, permissions and any managed credentials.
+Check the output for `ok` and inspect the restored files. Stop the service
+before replacing its data. Restore ownership, permissions and any managed
+credentials before restarting it.
+
+## License
+
+[MIT](LICENSE)
