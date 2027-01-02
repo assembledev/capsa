@@ -6,6 +6,7 @@
   sandbox,
   packageLabel,
   job,
+  tag,
   app,
 }:
 let
@@ -54,6 +55,7 @@ in
     };
   script = ''
     snapshot=/backup/${app.name}
+    tag=${lib.escapeShellArg tag}
     options=(${
       lib.escapeShellArgs (
         lib.concatMap (o: [

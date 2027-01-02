@@ -23,6 +23,10 @@
     ];
     services.capsa.applications.demo = {
       source = "/srv/demo";
+      jobs = [
+        "demo"
+        "second"
+      ];
       sqlite = [ "live.db" ];
       verify = {
         enable = true;
@@ -35,8 +39,15 @@
       repository = "/srv/repo";
       passwordFile = "/run/password";
       initialize = true;
+      extraBackupArgs = [ "--tag custom" ];
       timerConfig = null;
     };
+    services.restic.backups.second = {
+      repository = "/srv/repo";
+      passwordFile = "/run/password";
+      timerConfig = null;
+    };
+    systemd.services.restic-backups-second.serviceConfig.ReadWritePaths = [ "/srv/repo" ];
     systemd.services.restic-backups-demo = {
       serviceConfig.ReadWritePaths = [ "/srv/repo" ];
       preStart = ''
@@ -66,13 +77,22 @@
     assert machine.succeed("sqlite3 /restore/backup/demo/live.db 'select id from items'").strip() == "42"
     machine.succeed("systemctl start capsa-verify-demo")
     machine.succeed("test -d /var/lib/capsa/.verify-demo && test $(ls -A /var/lib/capsa/.verify-demo | wc -l) -eq 0")
+    machine.fail("systemctl start capsa-verify-second")
+    machine.succeed("truncate -s 0 /srv/demo/live.db")
+    machine.fail("systemctl start restic-backups-demo")
+    machine.succeed("journalctl -u capsa-export-demo | grep -F 'Expected a nonempty SQLite database: live.db'")
     machine.succeed("echo broken >/srv/demo/live.db")
     machine.fail("systemctl start restic-backups-demo")
     import json
-    assert len(json.loads(machine.succeed(restic + "snapshots --json"))) == 1
+    snapshots = json.loads(machine.succeed(restic + "snapshots --json"))
+    assert len(snapshots) == 1
+    assert set(snapshots[0]["tags"]) == {"capsa:demo", "custom"}
+    machine.succeed("cp /restore/backup/demo/live.db /srv/demo/live.db")
+    machine.succeed("systemctl start restic-backups-second")
+    machine.succeed("systemctl start capsa-verify-second")
     machine.succeed("mkdir -p /backup; cp -aT /restore/backup/demo /backup/demo; test -s /backup/demo/token && echo broken >/backup/demo/live.db")
     def check_rejected(message: str) -> None:
-        machine.succeed("sleep 1; " + restic + "backup /backup/demo && chown -R capsa /srv/repo")
+        machine.succeed("sleep 1; " + restic + "backup --tag capsa:demo /backup/demo && chown -R capsa /srv/repo")
         machine.fail("systemctl start capsa-verify-demo")
         machine.succeed(f"journalctl -u capsa-verify-demo | grep -F '{message}'")
         machine.succeed("test -d /var/lib/capsa/.verify-demo && test $(ls -A /var/lib/capsa/.verify-demo | wc -l) -eq 0")
@@ -80,5 +100,7 @@
     check_rejected("SQLite integrity check failed: live.db")
     machine.succeed("cp /restore/backup/demo/live.db /backup/demo/; rm /backup/demo/token")
     check_rejected("Expected a nonempty regular file: token")
+    # The latest snapshot for this host and path is bad, but belongs to demo.
+    machine.succeed("systemctl start capsa-verify-second")
   '';
 }

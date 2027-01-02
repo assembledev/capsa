@@ -5,7 +5,7 @@ target=$(mktemp -d /verify/restore.XXXXXXXX)
 trap 'rm -rf -- "$target"' EXIT
 
 restic "${options[@]}" --no-cache restore latest --host "$(hostname)" \
-  --path "$snapshot" --include "$snapshot" --target "$target" --verify
+  --tag "$tag" --path "$snapshot" --include "$snapshot" --target "$target" --verify
 
 data=$target$snapshot
 test -d "$data" && test ! -L "$data" && test ! -L "$target/backup" || exit 1

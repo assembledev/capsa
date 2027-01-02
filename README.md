@@ -71,8 +71,9 @@ Each job keeps one plaintext export, including credentials, between runs.
 Set `services.capsa.stagingDirectory` to a dedicated directory on private
 storage (default: `/var/lib/capsa`, mode `0700`).
 
-Each SQLite copy is consistent. Files and other databases can change between
-copies.
+Capsa rejects missing or zero-byte SQLite files and compares other files
+by checksum before reusing a staged copy. Each database is consistent, but
+files and other databases can change between copies.
 
 ## Automatic restore checks
 
@@ -81,15 +82,17 @@ Enable a weekly check for each Restic job:
 ```nix
 services.capsa.applications.notes.verify = {
   enable = true;
-  files = [ "signing.key" ];
 };
 ```
 
-Capsa restores the latest snapshot for this host and application path into
-a private directory under `stagingDirectory`. Restic verifies file contents,
-then Capsa runs SQLite `integrity_check` and checks that declared credentials,
-the package manifest (when configured) and any extra `files` are nonempty
-regular files. Use top-level filenames for `files`.
+Capsa tags each backup with `capsa:<job>`. Checks restore the latest snapshot
+matching the host, application path and job tag into a private directory
+under `stagingDirectory`. Run each job once before its first check.
+
+Restic verifies file contents. Capsa runs SQLite `integrity_check` and checks
+that declared credentials, the package manifest (when configured) and any
+extra files listed in `verify.files` are nonempty regular files. Use top-level
+filenames for `verify.files`.
 
 Each check temporarily uses enough disk space for a full copy of the
 application data. Capsa removes the copy when the check finishes.

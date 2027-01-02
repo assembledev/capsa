@@ -37,6 +37,12 @@ test "$(cat "$saved/key")" = secret
 test "$(cat "$saved/PACKAGE")" = "$package"
 test "$(cat "$saved/file")" = attachment
 test "$(sqlite3 "$saved/app.db" 'select id from items')" = 42
+# Changes with the same size and timestamp must still replace staged bytes.
+echo Attachment > "$source/file"
+touch -r "$stage/file" "$source/file"
+test "$(stat -c %s "$source/file")" = "$(stat -c %s "$stage/file")"
+. "$bash_file"
+cmp "$source/file" "$stage/file"
 rm "$source/file"
 . "$bash_file"
 test ! -e "$stage/file"

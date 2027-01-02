@@ -20,6 +20,7 @@ let
   jobs = lib.concatMap (app: map (job: { inherit app job; }) app.jobs) applications;
   checks = builtins.filter (x: x.app.verify.enable) jobs;
   names = map (x: x.job) jobs;
+  jobTag = job: "capsa:${job}";
   stage = job: "${cfg.stagingDirectory}/${job}";
   overlaps = a: b: lib.hasPrefix "${a}/" "${b}/" || lib.hasPrefix "${b}/" "${a}/";
   directories = pkgs.writeText "capsa.conf" (
@@ -241,6 +242,7 @@ in
         lib.nameValuePair job {
           user = "capsa";
           paths = [ "/backup/${app.name}" ];
+          extraBackupArgs = [ "--tag ${jobTag job}" ];
           createWrapper = false;
         }
       ) jobs
@@ -263,6 +265,8 @@ in
         {
           capsa-prepare = {
             description = "Prepare private Capsa staging directories";
+            # Each backup and verification starts this shared oneshot, even on success.
+            startLimitIntervalSec = 0;
             unitConfig.RequiresMountsFor = cfg.stagingDirectory;
             serviceConfig = {
               Type = "oneshot";
@@ -274,6 +278,7 @@ in
       ++ map servicesFor jobs
       ++ map ({ app, job }: {
         "capsa-verify-${job}" = import ./verify.nix {
+          tag = jobTag job;
           inherit
             config
             lib
